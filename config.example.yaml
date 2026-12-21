@@ -1,0 +1,18 @@
+qq:
+  app_id: "your-qq-bot-app-id"
+  app_secret: "your-qq-bot-app-secret"
+
+gemini:
+  api_key: "your-gemini-api-key"
+  model: "gemini-3.5-flash-lite"
+  thinking_level: "HIGH"
+
+# 私聊机器人发送 id 获取你的 user_openid 后填在此处
+admin_openid: ""
+
+# 可选配置（省略时使用以下默认值）
+data_dir: "data"
+msg_ttl_hours: 168
+verify_cache_ttl_seconds: 86400
+alert_cooldown_seconds: 1800
+log_level: "INFO"
