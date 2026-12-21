@@ -8,7 +8,7 @@ import time
 from typing import Protocol
 
 from shitkiller.config import Config
-from shitkiller.formatter import format_verdict
+from shitkiller.formatter import format_verdict, sanitize_for_qq
 from shitkiller.qq import Attachment, C2CMessageEvent, GroupMessageEvent, QQAPIError, QQClient
 from shitkiller.store import CachedGroupMessage, Store, save_media
 from shitkiller.verifier import (
@@ -75,6 +75,13 @@ def _strip_qq_media_urls(text: str) -> str:
     if not text:
         return ""
     return _QQ_MEDIA_URL_RE.sub("URL:[图片已附带]", text)
+
+
+def _is_qq_url_error(exc: QQAPIError) -> bool:
+    if exc.code in (304003, 40034005):
+        return True
+    msg = (exc.message or "").lower()
+    return any(kw in msg for kw in ("url", "链接", "不允许"))
 
 
 def _is_generic_trigger(text: str) -> bool:
@@ -177,12 +184,48 @@ class ShitkillerBot:
         try:
             await self.qq.reply_group(event.group_openid, event.msg_id, text)
         except QQAPIError as exc:
+            if _is_qq_url_error(exc):
+                safe_text = sanitize_for_qq(text)
+                if safe_text != text:
+                    logger.info(
+                        "QQ rejected raw URL (code=%s); retrying with defanged full URLs",
+                        exc.code,
+                    )
+                    try:
+                        await self.qq.reply_group(
+                            event.group_openid,
+                            event.msg_id,
+                            safe_text,
+                            msg_seq=2,
+                        )
+                        return
+                    except QQAPIError as retry_exc:
+                        logger.warning("Failed to reply in group after defanging URLs: %s", retry_exc)
+                        return
             logger.warning("Failed to reply in group: %s", exc)
 
     async def _safe_reply_c2c(self, event: C2CMessageEvent, text: str) -> None:
         try:
             await self.qq.reply_c2c(event.user_openid, event.msg_id, text)
         except QQAPIError as exc:
+            if _is_qq_url_error(exc):
+                safe_text = sanitize_for_qq(text)
+                if safe_text != text:
+                    logger.info(
+                        "QQ rejected raw URL in C2C (code=%s); retrying with defanged full URLs",
+                        exc.code,
+                    )
+                    try:
+                        await self.qq.reply_c2c(
+                            event.user_openid,
+                            event.msg_id,
+                            safe_text,
+                            msg_seq=2,
+                        )
+                        return
+                    except QQAPIError as retry_exc:
+                        logger.warning("Failed to reply in C2C after defanging URLs: %s", retry_exc)
+                        return
             logger.warning("Failed to reply in C2C: %s", exc)
 
     async def notify_admin(self, message: str, force: bool = False) -> None:

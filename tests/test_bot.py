@@ -6,7 +6,7 @@ from shitkiller.bot import ShitkillerBot
 from shitkiller.config import Config
 from shitkiller.formatter import SourceItem
 from shitkiller.main import acquire_instance_lock
-from shitkiller.qq import Attachment, C2CMessageEvent, GroupMessageEvent
+from shitkiller.qq import Attachment, C2CMessageEvent, GroupMessageEvent, QQAPIError
 from shitkiller.store import Store
 from shitkiller.verifier import GeminiAuthOrQuotaError, VerifyResult
 
@@ -14,12 +14,18 @@ from shitkiller.verifier import GeminiAuthOrQuotaError, VerifyResult
 class FakeQQ:
     def __init__(self) -> None:
         self.group_replies: list[tuple[str, str, str]] = []
+        self.group_reply_seqs: list[int] = []
         self.c2c_replies: list[tuple[str, str, str]] = []
         self.proactive_messages: list[tuple[str, str]] = []
         self.next_download: tuple[bytes, str] | None = (b"fakeimg", "image/png")
+        self.fail_group_url_once = False
 
     async def reply_group(self, group_openid: str, msg_id: str, content: str, msg_seq: int = 1):
+        if self.fail_group_url_once:
+            self.fail_group_url_once = False
+            raise QQAPIError(400, code=304003, message="URL not allowed")
         self.group_replies.append((group_openid, msg_id, content))
+        self.group_reply_seqs.append(msg_seq)
         return {}
 
     async def reply_c2c(self, user_openid: str, msg_id: str, content: str, msg_seq: int = 1):
@@ -64,8 +70,14 @@ class FakeVerifier:
         if self.next_error:
             raise self.next_error
         return VerifyResult(
-            text="结论：❌ 不实/谣言\n简述：官方已辟谣，见 https://example.com/ref。",
-            sources=[SourceItem(title="官方通报", domain="example.gov.cn")],
+            text="结论：❌ 不实/谣言\n简述：官方已辟谣。",
+            sources=[
+                SourceItem(
+                    title="官方通报",
+                    domain="example.gov.cn",
+                    url="https://example.gov.cn/notice/2026-12",
+                )
+            ],
         )
 
 
@@ -147,9 +159,31 @@ async def test_quoted_verify_uses_cache_and_context(tmp_path: Path):
         assert len(verifier.calls[0]["images"]) == 1
         assert len(qq.group_replies) == 2
         reply_text = qq.group_replies[0][2]
-        assert "https://" not in reply_text
-        assert "example·gov·cn" in reply_text
+        assert "1. 官方通报\n   https://example.gov.cn/notice/2026-12" in reply_text
         assert qq.group_replies[1][2] == reply_text
+    finally:
+        store.close()
+
+
+async def test_group_reply_retries_with_defanged_full_url_on_304003(tmp_path: Path):
+    bot, store, qq, _ = _make_bot(tmp_path)
+    qq.fail_group_url_once = True
+    try:
+        await bot.handle_group_message(
+            GroupMessageEvent(
+                msg_id="m_url",
+                group_openid="g1",
+                author_openid="u1",
+                author_name="甲",
+                content="请核查这条消息",
+                mentioned=True,
+            )
+        )
+        assert len(qq.group_replies) == 1
+        assert qq.group_reply_seqs == [2]
+        reply_text = qq.group_replies[0][2]
+        assert "https://" not in reply_text
+        assert "1. 官方通报\n   example·gov·cn/notice/2026-12" in reply_text
     finally:
         store.close()
 
